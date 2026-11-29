@@ -41,6 +41,9 @@ static unsigned connect_open_generation;
 // temporarily disables transport without turning the use-selection page on.
 static bool clicker_enabled, clicker_sleep_paused;
 static bool xz_confirm_armed;
+static bool xz_wifi_hold_active;
+static uint64_t xz_wifi_hold_start_ms;
+static unsigned xz_wifi_hold_last_secs;
 static bool xz_restart, xz_setup, xz_leaving, xz_exit_fault_shown;
 // Only the plays worker writes this bit. The old Wi-Fi profile stays intact
 // if a card in manual setup sleeps before the user submits a new network.
@@ -181,6 +184,8 @@ static bool launch(int play) {
     atomic_fetch_add(&input_generation, 1);
     if (play == UI_PLAY_XIAOZHI) {
         xz_confirm_armed = false;
+        xz_wifi_hold_active = false;
+        xz_wifi_hold_last_secs = 0;
         xz_restart = true; xz_setup = resume_setup_after_sleep; xz_leaving = xz_exit_fault_shown = false;
         resume_setup_after_sleep = false;
         xz_view_t initial;
@@ -275,14 +280,35 @@ static void button(const play_event_t *event) {
         return;
     }
     if (mode == UI_PLAY_XIAOZHI) {
-        if (xz_leaving) return;
+        if (xz_leaving) {
+            xz_wifi_hold_active = false;
+            xz_wifi_hold_last_secs = 0;
+            return;
+        }
         ui_play_key_t key;
         if (index < 2 && kind == HAL_BTN_PRESS) {
+            xz_wifi_hold_active = false;
+            xz_wifi_hold_last_secs = 0;
             key = index == 0 ? UI_PLAY_UP : UI_PLAY_DOWN;
         } else if (index == 2 && kind == HAL_BTN_PRESS) {
             xz_confirm_armed = true;
+            if (platform_lvgl_lock(100)) {
+                if (ui_xiaozhi_wifi_hold_selected()) {
+                    xz_wifi_hold_active = true;
+                    xz_wifi_hold_start_ms = event->at_ms;
+                    xz_wifi_hold_last_secs = 3;
+                    ui_xiaozhi_set_wifi_hold_countdown(3);
+                }
+                platform_lvgl_unlock();
+            }
+            return;
+        } else if (index == 2 && xz_confirm_armed && kind == HAL_BTN_LONG && xz_wifi_hold_active) {
             return;
         } else if (index == 2 && xz_confirm_armed && (kind == HAL_BTN_LONG || kind == HAL_BTN_RELEASE)) {
+            if (kind == HAL_BTN_RELEASE && xz_wifi_hold_active) {
+                xz_wifi_hold_active = false;
+                xz_wifi_hold_last_secs = 0;
+            }
             key = kind == HAL_BTN_LONG ? UI_PLAY_BACK : UI_PLAY_OK;
             xz_confirm_armed = false;
         } else return;
@@ -290,7 +316,11 @@ static void button(const play_event_t *event) {
         unsigned avatar = 0;
         ui_device_preferences();
         ui_xz_action_t action = ui_xiaozhi_key(key, &avatar);
-        if (action == UI_XZ_EXIT) { xiaozhi_stop(); xz_restart = false; xz_leaving = true; resume_setup_after_sleep = false; }
+        if (action == UI_XZ_EXIT) {
+            xz_wifi_hold_active = false;
+            xz_wifi_hold_last_secs = 0;
+            xiaozhi_stop(); xz_restart = false; xz_leaving = true; resume_setup_after_sleep = false;
+        }
         if (action == UI_XZ_AVATAR) {
             xiaozhi_avatar(avatar);
             xz_view_t view; xiaozhi_snapshot(&view);
@@ -369,6 +399,7 @@ static void refresh(uint64_t now) {
     int mode = atomic_load(&active);
     if (mode == PLAY_CLOSED || mode == PLAY_MENU || mode == UI_PLAY_DODGE) return;
     if (!platform_lvgl_lock(100)) return;
+    bool trigger_wifi = false;
     mode = atomic_load(&active); // A child may have exited while this worker waited.
     if (mode == UI_PLAY_ANSWER) {
         ab_session_view_t view = ab_session_view(&session);
@@ -382,6 +413,29 @@ static void refresh(uint64_t now) {
             .sent = snapshot.sent, .failed = snapshot.failed, .name = snapshot.name};
         ui_plays_clicker(&view);
     } else if (mode == UI_PLAY_XIAOZHI) {
+        if (xz_wifi_hold_active) {
+            if (!ui_xiaozhi_wifi_hold_selected()) {
+                xz_wifi_hold_active = false;
+                xz_wifi_hold_last_secs = 0;
+            } else {
+                uint64_t elapsed = now >= xz_wifi_hold_start_ms ? now - xz_wifi_hold_start_ms : 0;
+                if (elapsed >= 3000) {
+                    xz_wifi_hold_active = false;
+                    xz_wifi_hold_last_secs = 0;
+                    xz_confirm_armed = false;
+                    ui_xiaozhi_trigger_wifi();
+                    trigger_wifi = true;
+                } else {
+                    unsigned secs = (unsigned)((3000 - elapsed + 999) / 1000);
+                    if (secs < 1) secs = 1;
+                    if (secs > 3) secs = 3;
+                    if (secs != xz_wifi_hold_last_secs) {
+                        xz_wifi_hold_last_secs = secs;
+                        ui_xiaozhi_set_wifi_hold_countdown(secs);
+                    }
+                }
+            }
+        }
         ui_device_preferences();
         xz_view_t view; xiaozhi_snapshot(&view);
         if (xz_leaving) { view.phase = XZ_CLOUD; strcpy(view.detail, "正在返回玩法，请稍候"); view.revision++; }
@@ -393,8 +447,16 @@ static void refresh(uint64_t now) {
         ui_plays_close();
     }
     platform_lvgl_unlock();
+    if (trigger_wifi) {
+        xiaozhi_stop();
+        xz_restart = true;
+        xz_setup = true;
+    }
 }
 static void pause_voice_for_sleep(void) {
+    xz_wifi_hold_active = false;
+    xz_wifi_hold_last_secs = 0;
+    xz_confirm_armed = false;
     if (atomic_load(&active) == UI_PLAY_XIAOZHI && !xz_leaving && !voice_check_return_home) {
         if (!resume_setup_after_sleep && !xiaozhi_stopped()) {
             xz_view_t current;
