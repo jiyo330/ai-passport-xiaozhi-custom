@@ -14,5 +14,8 @@ ui_xz_action_t ui_xiaozhi_key(ui_play_key_t key,unsigned *avatar);
 void ui_xiaozhi_setting_result(bool saved);
 void ui_xiaozhi_set_device_settings(unsigned brightness, unsigned sleep_minutes);
 void ui_xiaozhi_set_battery(int percent, int level);
+bool ui_xiaozhi_wifi_hold_selected(void);
+void ui_xiaozhi_set_wifi_hold_countdown(unsigned seconds);
+void ui_xiaozhi_trigger_wifi(void);
 bool ui_xiaozhi_welcome_drawn(void);
 void ui_xiaozhi_close(void);
