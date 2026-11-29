@@ -7,16 +7,16 @@
 #include <string.h>
 #include "xiaozhi_volume_digits.inc"
 static struct {
-  lv_obj_t *root, *previous, *portrait, *message, *badge, *radio_meter;
+  lv_obj_t *root, *previous, *portrait, *message, *badge, *radio_meter, *menu_footer;
   lv_obj_t *choice[7], *caption[7], *icon[7], *volume_value, *volume_bar;
   lv_timer_t *motion;
   ui_battery_icon_t battery;
   xz_view_t view;
   const companion_portrait_t *art;
   unsigned page, selection, frame, blink_cycle;
-  unsigned edit_volume, menu_first;
+  unsigned edit_volume, menu_first, wifi_hold_secs;
   uint32_t expression_at, blink_started, blink_delay;
-  bool greeting, setting_error, welcome_drawn, official_dark, radio_started;
+  bool greeting, setting_error, welcome_drawn, official_dark, radio_started, wifi_hold_hint;
   const xz_theme_t *installed;
 } X;
 static void welcome_drawn(lv_event_t *event) { (void)event; X.welcome_drawn = true; }
@@ -104,8 +104,20 @@ static lv_obj_t *panel(lv_obj_t *parent, int x, int y, int w, int h, bool focuse
   lv_obj_set_style_border_color(o, lv_color_hex(focused ? XZ_UI_ACCENT : XZ_UI_LINE), 0);
   return o;
 }
-static void footer(const char *hint) {
-  center(text(hint, 16, 292, 208, &ui_font_caption, XZ_UI_MUTED));
+static lv_obj_t *footer(const char *hint) {
+  lv_obj_t *o = text(hint, 16, 292, 208, &ui_font_caption, XZ_UI_MUTED);
+  center(o);
+  return o;
+}
+static void update_menu_footer(void) {
+  if (X.page != MENU || !X.menu_footer) return;
+  if (X.wifi_hold_secs > 0)
+    lv_label_set_text_fmt(X.menu_footer, "按住确定 %u 秒重新配网…", X.wifi_hold_secs);
+  else if (X.wifi_hold_hint)
+    lv_label_set_text(X.menu_footer, "长按确定键 3 秒重新配网");
+  else
+    lv_label_set_text_fmt(X.menu_footer, "%u-%u/%u   上下选择",
+                          X.menu_first + 1, X.menu_first + 5, MENU_COUNT);
 }
 static void message_text(const char *detail) {
   const xz_theme_t *pack = X.view.avatar == XZ_OFFICIAL_AVATAR ? xz_theme_installed() : NULL;
@@ -259,7 +271,7 @@ static void render(void) {
   if (X.motion) lv_timer_pause(X.motion);
   X.welcome_drawn = false;
   lv_obj_clean(X.root);
-  X.portrait = X.message = X.badge = X.volume_value = X.volume_bar = X.radio_meter = NULL;
+  X.portrait = X.message = X.badge = X.volume_value = X.volume_bar = X.radio_meter = X.menu_footer = NULL;
   memset(X.choice, 0, sizeof X.choice); memset(X.caption, 0, sizeof X.caption);
   memset(X.icon, 0, sizeof X.icon);
   if (X.page == CHAT && X.view.phase == XZ_SETUP) {
@@ -310,8 +322,8 @@ static void render(void) {
       X.caption[i] = ui_theme_text(row, items[i], 42, 8, 158, &ui_font_title,
                     X.selection == i ? XZ_UI_ON_ACCENT : XZ_UI_INK);
     }
-    char hint[64]; snprintf(hint, sizeof hint, "%u-%u/%u   上下选择", X.menu_first + 1, X.menu_first + 5, MENU_COUNT);
-    footer(hint);
+    X.menu_footer = footer("");
+    update_menu_footer();
     return;
   }
   if (X.page == INTERRUPT_MODE) {
@@ -471,7 +483,7 @@ void ui_xiaozhi_update(const xz_view_t *v, const companion_portrait_t *art) {
   if (!X.root)
     return;
   bool show_fault = v->restart_required && v->phase == XZ_ERROR && X.page != CHAT;
-  if (show_fault) { X.page = CHAT; X.selection = 0; }
+  if (show_fault) { X.page = CHAT; X.selection = 0; X.wifi_hold_hint = false; X.wifi_hold_secs = 0; }
   bool phase_changed = v->phase != X.view.phase;
   bool audio_changed = v->output_active != X.view.output_active;
   bool official=v->avatar==XZ_OFFICIAL_AVATAR;
@@ -561,6 +573,8 @@ ui_xz_action_t ui_xiaozhi_key(ui_play_key_t key, unsigned *avatar) {
     X.selection = previous == VOLUME || previous == BRIGHTNESS || previous == SLEEP_TIME ? menu : previous == INTERRUPT_MODE ? MENU_INTERRUPT :
                   previous == HELP ? MENU_AGENT : previous == APPEARANCE ? 1 : 0;
     X.setting_error = false;
+    X.wifi_hold_hint = false;
+    X.wifi_hold_secs = 0;
     render();
     return cancel_brightness ? UI_XZ_BRIGHTNESS_CANCEL : UI_XZ_NONE;
   }
@@ -638,12 +652,26 @@ ui_xz_action_t ui_xiaozhi_key(ui_play_key_t key, unsigned *avatar) {
   }
   unsigned count = X.page == MENU ? MENU_COUNT : chat_control_count(X.view.phase);
   if (key == UI_PLAY_UP || key == UI_PLAY_DOWN) {
+    bool reset_wifi_hint = X.page == MENU && (X.wifi_hold_hint || X.wifi_hold_secs != 0);
+    if (reset_wifi_hint) {
+      X.wifi_hold_hint = false;
+      X.wifi_hold_secs = 0;
+    }
     select_item((X.selection + (key == UI_PLAY_UP ? count - 1 : 1)) % count);
+    if (reset_wifi_hint) update_menu_footer();
     return UI_XZ_NONE;
   }
   else if (key == UI_PLAY_OK) {
     if (X.page == MENU) {
       unsigned s = X.selection;
+      if (s == MENU_WIFI) {
+        X.wifi_hold_hint = true;
+        X.wifi_hold_secs = 0;
+        update_menu_footer();
+        return UI_XZ_NONE;
+      }
+      X.wifi_hold_hint = false;
+      X.wifi_hold_secs = 0;
       X.selection = 0;
       X.setting_error = false;
       X.page = s == MENU_VOLUME ? VOLUME : s == MENU_BRIGHTNESS ? BRIGHTNESS :
@@ -654,7 +682,7 @@ ui_xz_action_t ui_xiaozhi_key(ui_play_key_t key, unsigned *avatar) {
       if (s == MENU_VOLUME) X.edit_volume = X.view.volume <= 100 ? X.view.volume : 100;
       if (s == MENU_INTERRUPT) X.selection = X.view.natural_interrupt ? 1 : 0;
       render();
-      return s == MENU_WIFI ? UI_XZ_WIFI : UI_XZ_NONE;
+      return UI_XZ_NONE;
     }
     if (X.selection == count - 1) {
       X.page = MENU;
@@ -671,6 +699,24 @@ ui_xz_action_t ui_xiaozhi_key(ui_play_key_t key, unsigned *avatar) {
   }
   render();
   return UI_XZ_NONE;
+}
+bool ui_xiaozhi_wifi_hold_selected(void) {
+  return X.root != NULL && X.page == MENU && X.selection == MENU_WIFI;
+}
+void ui_xiaozhi_set_wifi_hold_countdown(unsigned seconds) {
+  if (!X.root || X.page != MENU) return;
+  X.wifi_hold_secs = seconds;
+  if (seconds > 0) X.wifi_hold_hint = false;
+  update_menu_footer();
+}
+void ui_xiaozhi_trigger_wifi(void) {
+  if (!X.root) return;
+  X.wifi_hold_hint = false;
+  X.wifi_hold_secs = 0;
+  X.setting_error = false;
+  X.selection = 0;
+  X.page = CHAT;
+  render();
 }
 void ui_xiaozhi_close(void) {
   if (!X.root)
