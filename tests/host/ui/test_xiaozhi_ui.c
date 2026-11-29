@@ -284,7 +284,14 @@ int main(void){
         // Retry reuses saved Wi-Fi; only the separate menu choice requests provisioning.
         ui_xiaozhi_key(UI_PLAY_DOWN,&avatar);ui_xiaozhi_key(UI_PLAY_OK,&avatar);settle();
         assert(!has_text(lv_screen_active(),"重新连接")&&has_text(lv_screen_active(),"重新配网"));
-        assert(ui_xiaozhi_key(UI_PLAY_OK,&avatar)==UI_XZ_WIFI);
+        assert(ui_xiaozhi_wifi_hold_selected());
+        assert(ui_xiaozhi_key(UI_PLAY_OK,&avatar)==UI_XZ_NONE);
+        assert(has_text(lv_screen_active(),"长按确定键 3 秒重新配网"));
+        assert(ui_xiaozhi_wifi_hold_selected());
+        ui_xiaozhi_set_wifi_hold_countdown(2);
+        assert(has_text(lv_screen_active(),"按住确定 2 秒重新配网…"));
+        ui_xiaozhi_trigger_wifi();
+        assert(!ui_xiaozhi_wifi_hold_selected());
         step(12000);bounds(lv_screen_active());ui_xiaozhi_close();
     }
     v.phase=XZ_OFF;v.stage=XZ_STAGE_VOICE;v.wifi_saved=true;v.code[0]=0;v.revision++;
@@ -319,7 +326,14 @@ int main(void){
     assert(ui_xiaozhi_key(UI_PLAY_OK,&avatar)==UI_XZ_NONE);
     assert(has_text(lv_screen_active(),"重新配网"));
     v.phase=XZ_LISTEN;v.revision++;ui_xiaozhi_update(&v,&face_art);settle();
-    assert(ui_xiaozhi_key(UI_PLAY_OK,&avatar)==UI_XZ_WIFI);
+    assert(ui_xiaozhi_wifi_hold_selected());
+    assert(ui_xiaozhi_key(UI_PLAY_OK,&avatar)==UI_XZ_NONE);
+    assert(has_text(lv_screen_active(),"长按确定键 3 秒重新配网"));
+    assert(ui_xiaozhi_wifi_hold_selected());
+    ui_xiaozhi_set_wifi_hold_countdown(2);
+    assert(has_text(lv_screen_active(),"按住确定 2 秒重新配网…"));
+    ui_xiaozhi_trigger_wifi();
+    assert(!ui_xiaozhi_wifi_hold_selected());
     // A real3->2 control change resets CHAT's invalid selection to retry.
     ui_xiaozhi_key(UI_PLAY_DOWN,&avatar);ui_xiaozhi_key(UI_PLAY_DOWN,&avatar);
     v.phase=XZ_ERROR;v.stage=XZ_STAGE_VOICE;v.revision++;
